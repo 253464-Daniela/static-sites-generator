@@ -1,5 +1,5 @@
 import json
-from typing import Optional, List
+from typing import Optional, List, Tuple
 from src.core.entities import Page, PageStatus, BuildJob, BuildStatus, EngineType
 from src.shared.database import get_connection
 
@@ -115,3 +115,66 @@ class SqlitePageRepository:
             started_at=row["started_at"],
             completed_at=row["completed_at"]
         )
+
+    def _row_to_page(self, row) -> Page:
+        snapshot = json.loads(row["source_snapshot"]) if row["source_snapshot"] else None
+        return Page(
+            page_id=row["page_id"],
+            document_id=row["document_id"],
+            slug=row["slug"],
+            content_type=row["content_type"],
+            status=PageStatus(row["status"]),
+            build_id=row["build_id"],
+            output_url=row["output_url"],
+            source_snapshot=snapshot,
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def list_pages(
+        self,
+        status: Optional[str] = None,
+        content_type: Optional[str] = None,
+        cursor: Optional[str] = None,
+        limit: int = 20,
+    ) -> Tuple[List[Page], Optional[str]]:
+        conn = get_connection()
+        cur = conn.cursor()
+        clauses = []
+        params: List[object] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if content_type:
+            clauses.append("content_type = ?")
+            params.append(content_type)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+        offset = 0
+        if cursor:
+            try:
+                offset = max(0, int(cursor))
+            except ValueError:
+                offset = 0
+
+        params.extend([limit + 1, offset])
+        cur.execute(
+            f"SELECT * FROM pages {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            tuple(params),
+        )
+        rows = cur.fetchall()
+        conn.close()
+
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        items = [self._row_to_page(row) for row in page_rows]
+        next_cursor = str(offset + limit) if has_more else None
+        return items, next_cursor
+
+    def delete_page(self, page_id: str) -> None:
+        conn = get_connection()
+        with conn:
+            conn.execute("DELETE FROM artifacts WHERE page_id = ?", (page_id,))
+            conn.execute("DELETE FROM builds WHERE page_id = ?", (page_id,))
+            conn.execute("DELETE FROM pages WHERE page_id = ?", (page_id,))
+        conn.close()

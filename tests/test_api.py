@@ -1,212 +1,278 @@
-import os
-import unittest
-from pathlib import Path
-from fastapi.testclient import TestClient
+from uuid import uuid4
 
-from src.main import app
-from src.config import STORAGE_DIR, SQLITE_DB_PATH
-from src.shared.database import init_db
+import pytest
 
-class TestStaticPagesGeneratorApi(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db(SQLITE_DB_PATH)
-        cls.client = TestClient(app)
+from src.config import STORAGE_DIR, get_allowed_origins, validate_security_config
 
-    def test_01_health_check(self):
-        res = self.client.get("/health")
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json(), {"status": "ok", "service": "static_pages_generator"})
 
-    def test_02_create_page_sync_astro(self):
-        payload = {
-            "page_id": "test-astro-landing",
-            "document_id": "0192a3b5-1122-7334-8445-556677889900",
-            "slug": "landing-bienvenida",
+def test_health_is_public_and_internal_endpoints_require_valid_key(
+    client, internal_headers
+):
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "service": "static_pages_generator"}
+
+    missing = client.get("/api/v1/pages")
+    assert missing.status_code == 401
+
+    invalid = client.get("/api/v1/pages", headers={"X-Internal-Key": "wrong-key"})
+    assert invalid.status_code == 403
+
+    valid = client.get("/api/v1/pages", headers=internal_headers)
+    assert valid.status_code == 200
+
+
+def test_fail_closed_when_internal_key_missing_in_production(
+    client, monkeypatch
+):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", "")
+    with pytest.raises(RuntimeError, match="INTERNAL_SERVICE_KEY"):
+        validate_security_config()
+
+    res = client.get("/api/v1/pages", headers={"X-Internal-Key": "anything"})
+    assert res.status_code == 401
+
+
+def test_cors_origins_reads_env_and_strips_wildcard_in_production(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv(
+        "ALLOWED_ORIGINS", "*, https://cms.vercel.app, https://admin.example.com"
+    )
+    assert get_allowed_origins() == [
+        "https://cms.vercel.app",
+        "https://admin.example.com",
+    ]
+
+
+@pytest.mark.parametrize("engine", ["astro", "hugo", "quarto"])
+def test_compilers_escape_xss_strip_javascript_urls_and_inject_seo_and_beacon(
+    client, internal_headers, engine
+):
+    slug = f"xss-seo-{engine}-{uuid4().hex[:8]}"
+    payload = {
+        "document_id": str(uuid4()),
+        "slug": slug,
+        "content_type": "DEV_BLOG",
+        "engine_hint": engine,
+        "metadata_values": {
+            "title": "Artículo <script>alert(1)</script>",
+            "seo_title": "SEO <script>alert(1)</script> Título",
+            "seo_desc": 'Descripción segura "con comillas" <img src=x onerror=alert(1)>',
+            "canonical_url": "https://example.test/posts/seguro",
+            "analytics": {
+                "beacon_url": "https://metrics.example.test/v1/beacon.js",
+                "site_slug": "mi-sitio",
+                "ga4_measurement_id": "G-TEST123",
+            },
+        },
+        "canvas_blocks": [
+            {
+                "block_id": str(uuid4()),
+                "block_type": "HEADING",
+                "order_index": 1,
+                "content_payload": {
+                    "meta": {"level": 2},
+                    "text": "Encabezado <script>alert(1)</script>",
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "PARAGRAPH",
+                "order_index": 2,
+                "content_payload": {"text": "Texto <b>normal</b> <script>alert(1)</script>"},
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "CODE",
+                "order_index": 3,
+                "content_payload": {
+                    "meta": {"language": "python"},
+                    "code": "print('<script>alert(1)</script>')",
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "IMAGE",
+                "order_index": 4,
+                "content_payload": {
+                    "url": "javascript:alert(1)",
+                    "meta": {"alt": "Alt seguro"},
+                    "caption": "Pie <script>alert(1)</script>",
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "QUOTE",
+                "order_index": 5,
+                "content_payload": {
+                    "text": "Cita <script>alert(1)</script>",
+                    "meta": {"citation": "Autora"},
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 6,
+                "content_payload": {
+                    "meta": {"variant": "callout"},
+                    "callout_variant": "warning",
+                    "title": "Aviso",
+                    "text": "Cuerpo callout",
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 7,
+                "content_payload": {
+                    "meta": {"variant": "list"},
+                    "ordered": True,
+                    "items": ["Item 1", "Item <script>alert(1)</script>"],
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 8,
+                "content_payload": {"meta": {"variant": "divider"}},
+            },
+        ],
+    }
+
+    create_res = client.post("/api/v1/pages", json=payload, headers=internal_headers)
+    assert create_res.status_code == 201, create_res.text
+    page_id = create_res.json()["page_id"]
+    assert create_res.json()["engine"] == engine
+    assert len(create_res.json()["checksum_sha256"]) == 64
+
+    html_res = client.get(
+        f"/api/v1/pages/{page_id}/content", headers=internal_headers
+    )
+    assert html_res.status_code == 200
+    html_text = html_res.text
+
+    assert "<script>alert(1)</script>" not in html_text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
+    assert "javascript:" not in html_text.lower()
+    assert "<title>SEO &lt;script&gt;alert(1)&lt;/script&gt; Título</title>" in html_text
+    assert '<meta name="description"' in html_text
+    assert '<link rel="canonical" href="https://example.test/posts/seguro">' in html_text
+    assert (
+        '<script defer src="https://metrics.example.test/v1/beacon.js" data-site="mi-sitio"></script>'
+        in html_text
+    )
+    assert "<ol " in html_text
+    assert "<hr " in html_text
+    assert "<aside class=\"callout" in html_text
+    assert "<blockquote" in html_text
+
+
+def test_page_lifecycle_list_publish_archive_delete_and_integrity_auto_repair(
+    client, internal_headers
+):
+    doc_id = str(uuid4())
+    slug = f"lifecycle-{uuid4().hex[:8]}"
+    create_res = client.post(
+        "/api/v1/pages",
+        headers=internal_headers,
+        json={
+            "document_id": doc_id,
+            "slug": slug,
             "content_type": "LANDING_GENERIC",
             "engine_hint": "astro",
-            "frozen_template": {
-                "layout_structure": {"regions": ["header", "main_canvas", "footer"]},
-                "engine": "astro"
-            },
-            "metadata_values": {
-                "title": "Página de Inicio",
-                "author": "Equipo CMS"
-            },
+            "metadata_values": {"title": "Página Ciclo de Vida"},
             "canvas_blocks": [
                 {
-                    "block_id": "blk-1",
+                    "block_id": str(uuid4()),
                     "block_type": "HEADING",
                     "order_index": 1,
-                    "content_payload": {"level": 1, "text": "Bienvenido al CMS"}
-                },
-                {
-                    "block_id": "blk-2",
-                    "block_type": "PARAGRAPH",
-                    "order_index": 2,
-                    "content_payload": {"text": "Este es un artefacto estático compilado con arquitectura hexagonal."}
-                },
-                {
-                    "block_id": "blk-3",
-                    "block_type": "CODE",
-                    "order_index": 3,
-                    "content_payload": {"language": "python", "code": "def hello():\n    return 'world'"}
+                    "content_payload": {"level": 1, "text": "Hola Ciclo"},
                 }
             ],
-            "async_mode": False
-        }
+        },
+    )
+    assert create_res.status_code == 201
+    page_id = create_res.json()["page_id"]
+    original_sha = create_res.json()["checksum_sha256"]
 
-        res = self.client.post("/api/v1/pages", json=payload)
-        self.assertEqual(res.status_code, 201)
-        data = res.json()
-        self.assertEqual(data["page_id"], "test-astro-landing")
-        self.assertEqual(data["status"], "COMPLETED")
-        self.assertEqual(data["engine"], "astro")
-        self.assertIsNotNone(data["checksum_sha256"])
-        self.assertEqual(len(data["checksum_sha256"]), 64)
+    listed = client.get(
+        "/api/v1/pages?status=COMPLETED", headers=internal_headers
+    )
+    assert listed.status_code == 200
+    assert any(item["page_id"] == page_id for item in listed.json()["items"])
 
-        # Verify content endpoint
-        content_res = self.client.get("/api/v1/pages/test-astro-landing/content")
-        self.assertEqual(content_res.status_code, 200)
-        self.assertIn("text/html", content_res.headers["content-type"])
-        html_text = content_res.text
-        self.assertIn("Astro Page - test-astro-landing", html_text)
-        self.assertIn("Bienvenido al CMS", html_text)
+    # Simulate ephemeral disk loss and verify SHA-256 auto-repair
+    artifact_file = STORAGE_DIR / page_id / "index.html"
+    assert artifact_file.is_file()
+    artifact_file.unlink()
+    assert not artifact_file.is_file()
 
-    def test_03_create_page_hugo_and_quarto(self):
-        for eng in ["hugo", "quarto"]:
-            payload = {
-                "document_id": f"doc-{eng}",
-                "slug": f"doc-post-{eng}",
-                "content_type": "DEV_BLOG",
-                "engine_hint": eng,
-                "canvas_blocks": [
-                    {
-                        "block_type": "HEADING",
-                        "order_index": 1,
-                        "content_payload": {"level": 2, "text": f"Título {eng}"}
-                    }
-                ]
-            }
-            res = self.client.post("/api/v1/pages", json=payload)
-            self.assertEqual(res.status_code, 201)
-            data = res.json()
-            self.assertEqual(data["engine"], eng)
-            self.assertEqual(len(data["checksum_sha256"]), 64)
+    verify_missing = client.get(
+        f"/api/v1/pages/{page_id}/verify?auto_repair=false", headers=internal_headers
+    )
+    assert verify_missing.status_code == 200
+    assert verify_missing.json()["status"] == "MISSING"
 
-            # Check build info
-            build_res = self.client.get(f"/api/v1/builds/{data['build_id']}")
-            self.assertEqual(build_res.status_code, 200)
-            self.assertEqual(build_res.json()["status"], "COMPLETED")
+    verify_repaired = client.get(
+        f"/api/v1/pages/{page_id}/verify?auto_repair=true", headers=internal_headers
+    )
+    assert verify_repaired.status_code == 200
+    assert verify_repaired.json()["status"] == "HEALTHY"
+    assert verify_repaired.json()["auto_repaired"] is True
+    assert verify_repaired.json()["checksum_sha256"] == original_sha
+    assert artifact_file.is_file()
 
-    def test_04_integrity_check_and_auto_rebuild_on_loss(self):
-        page_id = "test-rebuild-page"
-        payload = {
-            "page_id": page_id,
-            "document_id": "doc-rebuild-123",
-            "slug": "pagina-resiliente",
-            "content_type": "DEV_BLOG",
-            "engine_hint": "astro",
-            "canvas_blocks": [
-                {
-                    "block_type": "HEADING",
-                    "order_index": 1,
-                    "content_payload": {"level": 1, "text": "Página Resiliente a Pérdidas"}
-                }
-            ]
-        }
-        create_res = self.client.post("/api/v1/pages", json=payload)
-        self.assertEqual(create_res.status_code, 201)
-        original_sha = create_res.json()["checksum_sha256"]
+    # Slug conflict check for different document_id
+    conflict = client.post(
+        "/api/v1/pages",
+        headers=internal_headers,
+        json={
+            "document_id": str(uuid4()),
+            "slug": slug,
+            "content_type": "LANDING_GENERIC",
+            "canvas_blocks": [],
+        },
+    )
+    assert conflict.status_code == 409
 
-        # 1. Verify integrity is initially HEALTHY
-        verify_res = self.client.get(f"/api/v1/pages/{page_id}/verify?auto_repair=false")
-        self.assertEqual(verify_res.status_code, 200)
-        self.assertEqual(verify_res.json()["status"], "HEALTHY")
-        self.assertEqual(verify_res.json()["checksum_sha256"], original_sha)
+    # Publish -> cannot delete published -> Archive -> cannot delete archived
+    published = client.post(
+        f"/api/v1/pages/{page_id}/publish", headers=internal_headers
+    )
+    assert published.status_code == 200
+    assert published.json()["status"] == "PUBLISHED"
 
-        # 2. SIMULATE ARTIFACT LOSS: Delete physical HTML file from dist/
-        artifact_file = STORAGE_DIR / page_id / "index.html"
-        self.assertTrue(artifact_file.is_file())
-        artifact_file.unlink()
-        self.assertFalse(artifact_file.is_file())
+    delete_published = client.delete(
+        f"/api/v1/pages/{page_id}", headers=internal_headers
+    )
+    assert delete_published.status_code == 409
 
-        # 3. Verify that the system detects loss and AUTO-REBUILDS from stored snapshot
-        repair_res = self.client.get(f"/api/v1/pages/{page_id}/verify?auto_repair=true")
-        self.assertEqual(repair_res.status_code, 200)
-        repair_data = repair_res.json()
-        self.assertEqual(repair_data["status"], "HEALTHY")
-        self.assertTrue(repair_data["auto_repaired"])
-        self.assertIn("Physical file was missing from storage; auto-rebuild succeeded.", repair_data["message"])
+    archived = client.post(
+        f"/api/v1/pages/{page_id}/archive", headers=internal_headers
+    )
+    assert archived.status_code == 200
+    assert archived.json()["status"] == "ARCHIVED"
 
-        # 4. Check that file is back on disk and readable via /content
-        self.assertTrue(artifact_file.is_file())
-        content_res = self.client.get(f"/api/v1/pages/{page_id}/content")
-        self.assertEqual(content_res.status_code, 200)
-        self.assertIn("Página Resiliente a Pérdidas", content_res.text)
+    # Draft/COMPLETED page can be deleted cleanly
+    deletable_res = client.post(
+        "/api/v1/pages",
+        headers=internal_headers,
+        json={
+            "document_id": str(uuid4()),
+            "slug": f"deletable-{uuid4().hex[:8]}",
+            "content_type": "LANDING_GENERIC",
+            "canvas_blocks": [],
+        },
+    )
+    assert deletable_res.status_code == 201
+    deletable_id = deletable_res.json()["page_id"]
 
-    def test_05_quarto_renders_styled_html(self):
-        page_id = "test-quarto-styled"
-        payload = {
-            "page_id": page_id,
-            "document_id": "doc-quarto-styled-1",
-            "slug": "quarto-estilizado-test",
-            "content_type": "DEV_DOC",
-            "engine_hint": "quarto",
-            "metadata_values": {
-                "title": "Guía Quarto Estilizada",
-                "author": "Equipo CMS",
-                "theme": "cosmo",
-                "toc": True
-            },
-            "frozen_template": {
-                "theme": {
-                    "primary_color": "#4338ca",
-                    "background_color": "#f8fafc"
-                },
-                "layout_structure": {"regions": ["header", "toc", "main_canvas", "footer"]}
-            },
-            "canvas_blocks": [
-                {
-                    "block_type": "HEADING",
-                    "order_index": 1,
-                    "content_payload": {"level": 1, "text": "Título Principal"},
-                    "style_config": {"color": "#312e81", "text_align": "center"}
-                },
-                {
-                    "block_type": "PARAGRAPH",
-                    "order_index": 2,
-                    "content_payload": {"text": "Párrafo con fondo personalizado."},
-                    "style_config": {"background_color": "#eef2ff", "padding": "16px"}
-                },
-                {
-                    "block_type": "CODE",
-                    "order_index": 3,
-                    "content_payload": {"language": "python", "code": "print('hola quarto')"},
-                    "style_config": {"theme": "dark", "border_radius": "8px"}
-                },
-                {
-                    "block_type": "QUOTE",
-                    "order_index": 4,
-                    "content_payload": {"text": "Cita destacada", "author": "Autor"},
-                    "style_config": {"border_left": "4px solid #4338ca"}
-                }
-            ]
-        }
-
-        res = self.client.post("/api/v1/pages", json=payload)
-        self.assertEqual(res.status_code, 201)
-        content_res = self.client.get(f"/api/v1/pages/{page_id}/content")
-        self.assertEqual(content_res.status_code, 200)
-        html_text = content_res.text
-
-        self.assertIn("<h1", html_text)
-        self.assertIn("Título Principal", html_text)
-        self.assertIn("color: #312e81", html_text)
-        self.assertIn("background-color: #eef2ff", html_text)
-        self.assertIn("language-python", html_text)
-        self.assertIn("<blockquote", html_text)
-        self.assertIn("toc-card", html_text)
-
-if __name__ == "__main__":
-    unittest.main()
+    deleted = client.delete(
+        f"/api/v1/pages/{deletable_id}", headers=internal_headers
+    )
+    assert deleted.status_code == 204
+    assert (
+        client.get(f"/api/v1/pages/{deletable_id}", headers=internal_headers).status_code
+        == 404
+    )

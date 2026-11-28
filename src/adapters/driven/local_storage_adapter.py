@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 from typing import Tuple, Optional
 from src.config import STORAGE_DIR, SOURCES_DIR
@@ -39,3 +40,7 @@ class LocalStorageAdapter:
             p.unlink()
             return True
         return False
+
+    def delete_page_directories(self, page_id: str) -> None:
+        shutil.rmtree(self.storage_dir / page_id, ignore_errors=True)
+        shutil.rmtree(self.sources_dir / page_id, ignore_errors=True)

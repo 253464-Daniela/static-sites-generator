@@ -1,9 +1,12 @@
 import html
-import json
-import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 from src.core.entities import SourceBundle
-
+from src.slices.compile_artifact.adapters.render_helpers import (
+    build_inline_style,
+    build_seo_and_beacon_head,
+    read_bundle_contents,
+    render_blocks_html,
+)
 
 THEME_PRESETS: Dict[str, Dict[str, str]] = {
     "cosmo": {
@@ -62,154 +65,37 @@ THEME_PRESETS: Dict[str, Dict[str, str]] = {
     },
 }
 
-NON_CSS_KEYS = {"theme", "class", "classes", "variant"}
-
-
-def _slugify_anchor(text: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", text.lower()).strip("-")
-    return slug or "section"
-
-
-def _build_inline_style(style_config: Optional[Dict[str, Any]]) -> str:
-    if not isinstance(style_config, dict) or not style_config:
-        return ""
-    parts = []
-    for k, v in style_config.items():
-        if k.lower() in NON_CSS_KEYS or v is None:
-            continue
-        prop = k.strip().replace("_", "-").lower()
-        if re.match(r"^[a-z-]+$", prop):
-            clean_val = str(v).replace(";", "").replace('"', "'").replace("<", "").replace(">", "").strip()
-            parts.append(f"{prop}: {clean_val}")
-    return "; ".join(parts)
-
 
 class QuartoCompilerAdapter:
-    def _read_bundle_files(self, bundle: SourceBundle) -> Dict[str, str]:
-        contents: Dict[str, str] = {}
-        for f in bundle.files:
-            try:
-                with open(f, "r", encoding="utf-8") as sf:
-                    text = sf.read()
-                if f.endswith("render_spec.json"):
-                    contents["render_spec.json"] = text
-                elif f.endswith("styles.css"):
-                    contents["styles.css"] = text
-                elif f.endswith("index.qmd"):
-                    contents["index.qmd"] = text
-            except Exception:
-                pass
-        return contents
-
-    def _resolve_theme(self, metadata: Dict[str, Any], template: Dict[str, Any]) -> Dict[str, str]:
+    def _resolve_theme(
+        self, metadata: Dict[str, Any], template: Dict[str, Any]
+    ) -> Dict[str, str]:
         preset_name = str(metadata.get("theme", "cosmo")).lower()
         base = dict(THEME_PRESETS.get(preset_name, THEME_PRESETS["cosmo"]))
 
         theme_cfg = template.get("theme") if isinstance(template, dict) else None
         if isinstance(theme_cfg, dict):
-            if theme_cfg.get("primary_color"):
-                base["primary"] = str(theme_cfg["primary_color"])
-            if theme_cfg.get("background_color"):
-                base["bg"] = str(theme_cfg["background_color"])
-            if theme_cfg.get("card_background"):
-                base["surface"] = str(theme_cfg["card_background"])
-            if theme_cfg.get("text_color"):
-                base["text"] = str(theme_cfg["text_color"])
-            if theme_cfg.get("font_family"):
-                base["font"] = str(theme_cfg["font_family"])
-            if theme_cfg.get("max_width"):
-                base["max_width"] = str(theme_cfg["max_width"])
+            for src_key, dst_key in (
+                ("primary_color", "primary"),
+                ("background_color", "bg"),
+                ("card_background", "surface"),
+                ("text_color", "text"),
+                ("font_family", "font"),
+                ("max_width", "max_width"),
+            ):
+                if theme_cfg.get(src_key):
+                    base[dst_key] = str(theme_cfg[src_key])
 
         base.setdefault("max_width", "860px")
         base["name"] = preset_name
         return base
 
-    def _render_blocks(self, blocks: List[Dict[str, Any]]) -> tuple[str, List[tuple[int, str, str]]]:
-        rendered: List[str] = []
-        toc_entries: List[tuple[int, str, str]] = []
-
-        for idx, block in enumerate(blocks):
-            b_type = str(block.get("block_type", "PARAGRAPH")).upper()
-            payload = block.get("content_payload") or {}
-            style_cfg = block.get("style_config") or {}
-            inline_style = _build_inline_style(style_cfg)
-            style_attr = f' style="{html.escape(inline_style)}"' if inline_style else ""
-            cls = f"quarto-block quarto-block-{idx}"
-
-            if b_type == "HEADING":
-                level = payload.get("level", 1)
-                try:
-                    level = max(1, min(6, int(level)))
-                except (TypeError, ValueError):
-                    level = 1
-                text = str(payload.get("text", ""))
-                anchor = _slugify_anchor(text)
-                toc_entries.append((level, text, anchor))
-                rendered.append(
-                    f'<h{level} id="{html.escape(anchor)}" class="{cls}"{style_attr}>{html.escape(text)}</h{level}>'
-                )
-
-            elif b_type == "PARAGRAPH":
-                text = str(payload.get("text", ""))
-                rendered.append(f'<p class="{cls}"{style_attr}>{html.escape(text)}</p>')
-
-            elif b_type == "CODE":
-                lang = str(payload.get("language", "text"))
-                code = str(payload.get("code", ""))
-                code_theme = str(style_cfg.get("theme", "dark")).lower()
-                is_light = code_theme in {"light", "github", "solarized-light"}
-                theme_cls = "code-light" if is_light else "code-dark"
-                rendered.append(
-                    f'<div class="code-card {theme_cls} {cls}"{style_attr}>'
-                    f'<div class="code-header"><span class="code-lang">{html.escape(lang)}</span></div>'
-                    f'<pre><code class="language-{html.escape(lang)}">{html.escape(code)}</code></pre>'
-                    f"</div>"
-                )
-
-            elif b_type == "IMAGE":
-                url = str(payload.get("url", ""))
-                caption = str(payload.get("caption", "Imagen"))
-                rendered.append(
-                    f'<figure class="q-figure {cls}"{style_attr}>'
-                    f'<img src="{html.escape(url)}" alt="{html.escape(caption)}" />'
-                    f'<figcaption>{html.escape(caption)}</figcaption>'
-                    f"</figure>"
-                )
-
-            elif b_type == "QUOTE":
-                text = str(payload.get("text", ""))
-                author = payload.get("author")
-                author_html = f"<footer>— {html.escape(str(author))}</footer>" if author else ""
-                rendered.append(
-                    f'<blockquote class="q-quote {cls}"{style_attr}>'
-                    f"<p>{html.escape(text)}</p>{author_html}"
-                    f"</blockquote>"
-                )
-
-            elif b_type == "SECTION":
-                sec_title = str(payload.get("title", ""))
-                sec_text = str(payload.get("text", ""))
-                anchor = _slugify_anchor(sec_title) if sec_title else f"section-{idx}"
-                if sec_title:
-                    toc_entries.append((2, sec_title, anchor))
-                inner = f'<h3 id="{html.escape(anchor)}">{html.escape(sec_title)}</h3>' if sec_title else ""
-                if sec_text:
-                    inner += f"<p>{html.escape(sec_text)}</p>"
-                rendered.append(f'<section class="q-section {cls}"{style_attr}>{inner}</section>')
-
-        return "\n        ".join(rendered), toc_entries
-
     def compile(self, bundle: SourceBundle) -> bytes:
-        files = self._read_bundle_files(bundle)
+        spec, files = read_bundle_contents(
+            bundle, ("render_spec.json", "styles.css", "index.qmd")
+        )
         qmd_source = files.get("index.qmd", "")
         custom_css = files.get("styles.css", "")
-
-        spec: Dict[str, Any] = {}
-        if "render_spec.json" in files:
-            try:
-                spec = json.loads(files["render_spec.json"])
-            except Exception:
-                spec = {}
 
         if not spec:
             html_fallback = f"""<!DOCTYPE html>
@@ -240,13 +126,25 @@ class QuartoCompilerAdapter:
         template = spec.get("template") or {}
         blocks = spec.get("blocks") or []
         slug = str(spec.get("slug") or bundle.page_id)
-        title = str(metadata.get("title") or slug)
 
         theme = self._resolve_theme(metadata, template)
-        blocks_html, toc_entries = self._render_blocks(blocks)
+        blocks_html, toc_entries = render_blocks_html(
+            blocks, block_class_prefix="quarto-block", style_builder=build_inline_style
+        )
+        head_meta = build_seo_and_beacon_head(
+            metadata, default_title=slug, title_suffix=" · Quarto"
+        )
 
-        regions = (template.get("layout_structure") or {}).get("regions", []) if isinstance(template, dict) else []
-        show_toc = bool(metadata.get("toc")) or ("toc" in regions)
+        regions = (
+            (template.get("layout_structure") or {}).get("regions", [])
+            if isinstance(template, dict)
+            else []
+        )
+        show_toc = (
+            bool(metadata.get("toc"))
+            or bool(metadata.get("show_toc"))
+            or ("toc" in regions)
+        )
         toc_html = ""
         if show_toc and toc_entries:
             items = "\n".join(
@@ -259,10 +157,16 @@ class QuartoCompilerAdapter:
                 <ul>{items}</ul>
             </nav>"""
 
-        meta_pills = [f'<span class="meta-pill">Motor: Quarto ({html.escape(theme["name"])})</span>']
+        meta_pills = [
+            f'<span class="meta-pill">Motor: Quarto ({html.escape(theme["name"])})</span>'
+        ]
         if metadata.get("author"):
-            meta_pills.append(f'<span class="meta-pill">Autor: {html.escape(str(metadata["author"]))}</span>')
-        meta_pills.append(f'<span class="meta-pill">ID: {html.escape(bundle.page_id)}</span>')
+            meta_pills.append(
+                f'<span class="meta-pill">Autor: {html.escape(str(metadata["author"]))}</span>'
+            )
+        meta_pills.append(
+            f'<span class="meta-pill">ID: {html.escape(bundle.page_id)}</span>'
+        )
         meta_html = "\n            ".join(meta_pills)
 
         compiled_html = f"""<!DOCTYPE html>
@@ -270,7 +174,7 @@ class QuartoCompilerAdapter:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{html.escape(title)} · Quarto</title>
+    {head_meta}
     <style>
         * {{ box-sizing: border-box; }}
         body {{
@@ -313,11 +217,7 @@ class QuartoCompilerAdapter:
             color: {theme["muted"]};
             font-family: system-ui, -apple-system, sans-serif;
         }}
-        .meta-row {{
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-        }}
+        .meta-row {{ display: flex; flex-wrap: wrap; gap: 8px; }}
         .meta-pill {{
             background: rgba(99, 102, 241, 0.08);
             border: 1px solid {theme["border"]};
@@ -344,41 +244,19 @@ class QuartoCompilerAdapter:
             color: {theme["primary"]};
             margin-bottom: 8px;
         }}
-        .toc-card ul {{
-            margin: 0;
-            padding-left: 18px;
-        }}
-        .toc-card li {{
-            margin: 4px 0;
-        }}
-        .toc-card a {{
-            color: {theme["text"]};
-            text-decoration: none;
-        }}
-        .toc-card a:hover {{
-            color: {theme["primary"]};
-            text-decoration: underline;
-        }}
+        .toc-card ul {{ margin: 0; padding-left: 18px; }}
+        .toc-card li {{ margin: 4px 0; }}
+        .toc-card a {{ color: {theme["text"]}; text-decoration: none; }}
+        .toc-card a:hover {{ color: {theme["primary"]}; text-decoration: underline; }}
         .toc-level-2 {{ margin-left: 12px; }}
         .toc-level-3 {{ margin-left: 24px; }}
-        .quarto-block {{
-            margin-bottom: 1.25rem;
-        }}
-        .code-card {{
-            border-radius: 10px;
-            overflow: hidden;
-            border: 1px solid {theme["border"]};
-            margin: 1.5rem 0;
-        }}
-        .code-dark {{
-            background: #0f172a;
-            color: #e2e8f0;
-        }}
-        .code-light {{
-            background: #f8fafc;
-            color: #1e293b;
-        }}
+        .quarto-block {{ margin-bottom: 1.25rem; }}
+        .code-card {{ border-radius: 10px; overflow: hidden; border: 1px solid {theme["border"]}; margin: 1.5rem 0; }}
+        .code-dark {{ background: #0f172a; color: #e2e8f0; }}
+        .code-light {{ background: #f8fafc; color: #1e293b; }}
         .code-header {{
+            display: flex;
+            justify-content: space-between;
             padding: 8px 14px;
             font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
             font-size: 0.78rem;
@@ -403,29 +281,14 @@ class QuartoCompilerAdapter:
             border-radius: 0 8px 8px 0;
         }}
         .q-quote p {{ margin: 0; }}
-        .q-quote footer {{
-            margin-top: 8px;
-            font-size: 0.9rem;
-            color: {theme["muted"]};
-        }}
-        .q-figure {{
-            margin: 1.5rem 0;
-            text-align: center;
-        }}
-        .q-figure img {{
-            max-width: 100%;
-            border-radius: 8px;
-            border: 1px solid {theme["border"]};
-        }}
-        .q-figure figcaption {{
-            margin-top: 8px;
-            font-size: 0.88rem;
-            color: {theme["muted"]};
-        }}
-        .q-section {{
-            padding-top: 12px;
-            border-top: 1px solid {theme["border"]};
-        }}
+        .q-quote footer {{ margin-top: 8px; font-size: 0.9rem; color: {theme["muted"]}; }}
+        .q-figure {{ margin: 1.5rem 0; text-align: center; }}
+        .q-figure img {{ max-width: 100%; border-radius: 8px; border: 1px solid {theme["border"]}; }}
+        .q-figure figcaption {{ margin-top: 8px; font-size: 0.88rem; color: {theme["muted"]}; }}
+        .callout {{ border-left: 4px solid {theme["primary"]}; background: rgba(99, 102, 241, 0.06); padding: 12px 16px; border-radius: 8px; margin: 1.25rem 0; }}
+        .callout-title {{ font-weight: 700; margin-bottom: 4px; }}
+        .cms-divider {{ border: 0; border-top: 1px solid {theme["border"]}; margin: 24px 0; }}
+        .q-section {{ padding-top: 12px; border-top: 1px solid {theme["border"]}; }}
         .doc-footer {{
             margin-top: 40px;
             padding-top: 18px;
@@ -434,14 +297,8 @@ class QuartoCompilerAdapter:
             font-size: 0.82rem;
             color: {theme["muted"]};
         }}
-        details.qmd-source {{
-            margin-top: 12px;
-        }}
-        details.qmd-source summary {{
-            cursor: pointer;
-            color: {theme["primary"]};
-            font-weight: 600;
-        }}
+        details.qmd-source {{ margin-top: 12px; }}
+        details.qmd-source summary {{ cursor: pointer; color: {theme["primary"]}; font-weight: 600; }}
         details.qmd-source pre {{
             margin-top: 10px;
             padding: 14px;

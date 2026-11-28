@@ -47,3 +47,8 @@ class IntegrityResponse(BaseModel):
     size_bytes: Optional[int] = None
     auto_repaired: bool = False
     message: Optional[str] = None
+
+
+class PageListResponse(BaseModel):
+    items: List[PageResponse]
+    next_cursor: Optional[str] = None

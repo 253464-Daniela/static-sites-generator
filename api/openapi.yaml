@@ -4,14 +4,17 @@ info:
   description: >
     API de soporte para generación, repositorio y ciclo de vida de páginas estáticas.
     Recibe instantáneas del cms-core-api (pipeline de compilación estática), compila
-    con Astro / Quarto / Hugo y gestiona publish / archive / delete de artefactos.
-  version: 1.0.0
+    con Astro / Quarto / Hugo y gestiona verify / rebuild / publish / archive / delete de artefactos.
+  version: 2.0.0
   contact:
     name: Pipeline de Compilación Estática
 
 servers:
-  - url: http://localhost:8080/api/v1
-    description: Servidor local de desarrollo
+  - url: http://localhost:8001/api/v1
+    description: Servidor local de desarrollo (static-sites-generator)
+
+security:
+  - InternalKeyAuth: []
 
 paths:
   /pages:
@@ -20,7 +23,7 @@ paths:
       description: >
         Recibe la instantánea del documento (frozen_template, canvas_blocks,
         metadata_values, slug, content_type) igual que el pipeline del CMS.
-        Crea un build asíncrono. Si excede 10s devuelve 202.
+        Crea un build síncrono (201) o asíncrono si async_mode=true (202).
       operationId: createPage
       requestBody:
         required: true
@@ -30,7 +33,7 @@ paths:
               $ref: '#/components/schemas/PageCreationPayload'
       responses:
         '201':
-          description: Creado inmediatamente (motor rápido o caché)
+          description: Creado y compilado inmediatamente
           content:
             application/json:
               schema:
@@ -41,10 +44,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Page'
+        '401':
+          description: Falta X-Internal-Key o servicio no configurado
+        '403':
+          description: X-Internal-Key inválido
+        '409':
+          description: Conflicto de slug perteneciente a otro documento
         '422':
           description: Payload inválido o template no soportado
-        '409':
-          description: Conflicto (slug duplicado, documento no publicado, etc.)
 
     get:
       summary: Listar páginas generadas
@@ -54,7 +61,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [GENERATING, PUBLISHED, ARCHIVED, FAILED]
+            enum: [PENDING, GENERATING, COMPLETED, PUBLISHED, ARCHIVED, FAILED]
         - name: content_type
           in: query
           schema:
@@ -68,6 +75,8 @@ paths:
           schema:
             type: integer
             default: 20
+            minimum: 1
+            maximum: 100
       responses:
         '200':
           description: Lista paginada
@@ -75,6 +84,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PageList'
+        '401':
+          description: Falta X-Internal-Key
+        '403':
+          description: X-Internal-Key inválido
 
   /pages/{page_id}:
     parameters:
@@ -83,7 +96,6 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
     get:
       summary: Obtener página generada
       operationId: getPage
@@ -93,16 +105,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Page'
+        '401':
+          description: Falta X-Internal-Key
+        '403':
+          description: X-Internal-Key inválido
         '404':
           description: Página no encontrada
 
     delete:
       summary: Eliminar artefacto estático
       operationId: deletePage
-      description: Solo permitido si no está PUBLISHED ni ARCHIVED (política de soporte).
+      description: Solo permitido si no está PUBLISHED ni ARCHIVED.
       responses:
         '204':
           description: Eliminado
+        '401':
+          description: Falta X-Internal-Key
+        '403':
+          description: X-Internal-Key inválido
+        '404':
+          description: Página no encontrada
         '409':
           description: No se puede eliminar (publicado o archivado)
 
@@ -113,19 +135,66 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
     get:
-      summary: Descargar HTML / landing renderizada
+      summary: Descargar HTML compilado (con auto-reparación si falta en disco)
       operationId: getPageContent
       responses:
         '200':
-          description: Contenido HTML
+          description: Contenido HTML sanitizado
           content:
             text/html:
               schema:
                 type: string
+        '401':
+          description: Falta X-Internal-Key
+        '403':
+          description: X-Internal-Key inválido
         '404':
           description: No generado o no encontrado
+
+  /pages/{page_id}/verify:
+    parameters:
+      - name: page_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: auto_repair
+        in: query
+        schema:
+          type: boolean
+          default: true
+    get:
+      summary: Verificar integridad SHA-256 del artefacto
+      operationId: verifyPageIntegrity
+      responses:
+        '200':
+          description: Estado de integridad del artefacto
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrityResponse'
+        '404':
+          description: Página o artefacto no encontrado
+
+  /pages/{page_id}/rebuild:
+    parameters:
+      - name: page_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Recompilar artefacto desde source_snapshot almacenado
+      operationId: rebuildPage
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '404':
+          description: Página no encontrada
 
   /pages/{page_id}/publish:
     parameters:
@@ -134,19 +203,20 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
     post:
-      summary: Publicar página (hacer pública)
+      summary: Publicar página (COMPLETED -> PUBLISHED)
       operationId: publishPage
-      description: Solo si build está COMPLETED.
+      description: Solo si el estado actual es COMPLETED.
       responses:
         '200':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Page'
+        '404':
+          description: Página no encontrada
         '409':
-          description: No se puede publicar (build fallido o ya publicado)
+          description: No se puede publicar (estado inválido o ya publicado)
 
   /pages/{page_id}/archive:
     parameters:
@@ -155,9 +225,8 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
     post:
-      summary: Archivar página (terminal)
+      summary: Archivar página (COMPLETED/PUBLISHED -> ARCHIVED)
       operationId: archivePage
       responses:
         '200':
@@ -165,8 +234,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Page'
+        '404':
+          description: Página no encontrada
         '409':
-          description: Ya archivado o no publicado
+          description: Ya archivado o estado inválido
 
   /builds/{build_id}:
     parameters:
@@ -175,7 +246,6 @@ paths:
         required: true
         schema:
           type: string
-          format: uuid
     get:
       summary: Consultar estado del build
       operationId: getBuild
@@ -189,35 +259,41 @@ paths:
           description: Build no encontrado
 
 components:
+  securitySchemes:
+    InternalKeyAuth:
+      type: apiKey
+      in: header
+      name: X-Internal-Key
+
   schemas:
     PageCreationPayload:
       type: object
       required: [document_id, slug, content_type, frozen_template, canvas_blocks]
       properties:
+        page_id:
+          type: string
         document_id:
           type: string
-          format: uuid
-          description: ID del documento en cms-core-api
         slug:
           type: string
-          description: Slug único del documento
+          description: Slug compuesto único del documento ({site_slug}--{doc_slug})
         content_type:
           type: string
           enum: [DEV_BLOG, LANDING_CV, DEV_DOC, LANDING_GENERIC]
         frozen_template:
           type: object
-          description: Copia congelada de la plantilla (layout_structure, metadata_contract, allow_published_edit)
         canvas_blocks:
           type: array
           items:
             $ref: '#/components/schemas/CanvasBlock'
         metadata_values:
           type: object
-          description: Valores de metadatos validados
         engine_hint:
           type: string
           enum: [astro, quarto, hugo]
-          description: Motor preferido; si no se envía, se infiere de content_type
+        async_mode:
+          type: boolean
+          default: false
 
     CanvasBlock:
       type: object
@@ -225,7 +301,6 @@ components:
       properties:
         block_id:
           type: string
-          format: uuid
         block_type:
           type: string
           enum: [HEADING, PARAGRAPH, CODE, IMAGE, SECTION, QUOTE]
@@ -242,32 +317,43 @@ components:
       properties:
         page_id:
           type: string
-          format: uuid
         document_id:
           type: string
-          format: uuid
         slug:
           type: string
         content_type:
           type: string
         status:
           type: string
-          enum: [GENERATING, PUBLISHED, ARCHIVED, FAILED]
+          enum: [PENDING, GENERATING, COMPLETED, PUBLISHED, ARCHIVED, FAILED]
         build_id:
           type: string
-          format: uuid
         output_url:
           type: string
-          format: uri
-          description: URL pública si está PUBLISHED
-        frozen_template_snapshot:
-          type: object
+        checksum_sha256:
+          type: string
+        engine:
+          type: string
         created_at:
           type: string
           format: date-time
-        updated_at:
+
+    IntegrityResponse:
+      type: object
+      required: [page_id, status]
+      properties:
+        page_id:
           type: string
-          format: date-time
+        status:
+          type: string
+        checksum_sha256:
+          type: string
+        size_bytes:
+          type: integer
+        auto_repaired:
+          type: boolean
+        message:
+          type: string
 
     Build:
       type: object
@@ -275,10 +361,8 @@ components:
       properties:
         build_id:
           type: string
-          format: uuid
         page_id:
           type: string
-          format: uuid
         engine:
           type: string
           enum: [astro, quarto, hugo]
@@ -303,3 +387,4 @@ components:
             $ref: '#/components/schemas/Page'
         next_cursor:
           type: string
+          nullable: true

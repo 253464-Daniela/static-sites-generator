@@ -16,6 +16,8 @@ class PageStatus(str, Enum):
     PENDING = "PENDING"
     GENERATING = "GENERATING"
     COMPLETED = "COMPLETED"
+    PUBLISHED = "PUBLISHED"
+    ARCHIVED = "ARCHIVED"
     FAILED = "FAILED"
 
 class BuildStatus(str, Enum):

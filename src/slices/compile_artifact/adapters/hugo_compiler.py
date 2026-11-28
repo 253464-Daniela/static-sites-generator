@@ -1,35 +1,65 @@
-from pathlib import Path
+import html
 from src.core.entities import SourceBundle
+from src.slices.compile_artifact.adapters.render_helpers import (
+    build_seo_and_beacon_head,
+    read_bundle_contents,
+    render_blocks_html,
+)
+
 
 class HugoCompilerAdapter:
     def compile(self, bundle: SourceBundle) -> bytes:
-        source_content = ""
-        for f in bundle.files:
-            if f.endswith("_index.md") or f.endswith("index.html"):
-                try:
-                    with open(f, "r", encoding="utf-8") as sf:
-                        source_content = sf.read()
-                except Exception:
-                    pass
-                break
+        spec, contents = read_bundle_contents(
+            bundle, ("render_spec.json", "_index.md", "index.html")
+        )
+        metadata = spec.get("metadata") or {}
+        blocks = spec.get("blocks") or []
+        slug = str(spec.get("slug") or bundle.page_id)
 
-        html = f"""<!DOCTYPE html>
+        head_meta = build_seo_and_beacon_head(
+            metadata, default_title=f"Hugo Site - {bundle.page_id}"
+        )
+
+        if spec:
+            blocks_html, _ = render_blocks_html(blocks, block_class_prefix="hugo-block")
+            heading_title = html.escape(
+                str(metadata.get("title") or metadata.get("seo_title") or slug)
+            )
+            body_html = f"""
+    <p class="engine-tag">Engine: Hugo Fast Compiler</p>
+    <h1>{heading_title}</h1>
+    <main>
+        {blocks_html}
+    </main>"""
+        else:
+            fallback_src = contents.get("_index.md") or contents.get("index.html") or ""
+            body_html = f"""
+    <p class="engine-tag">Engine: Hugo Fast Compiler</p>
+    <h1>{html.escape(bundle.page_id)}</h1>
+    <div>
+        <pre>{html.escape(fallback_src)}</pre>
+    </div>"""
+
+        compiled_html = f"""<!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
-    <title>Hugo Site - {bundle.page_id}</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {head_meta}
     <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #1e293b; }}
         .engine-tag {{ color: #d97706; font-weight: bold; }}
+        pre {{ background: #0f172a; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; }}
+        blockquote {{ border-left: 4px solid #d97706; margin: 16px 0; padding: 8px 16px; color: #475569; }}
+        .callout {{ border-left: 4px solid #d97706; background: #fffbeb; padding: 12px 16px; border-radius: 6px; margin: 16px 0; }}
+        .callout-title {{ font-weight: 700; margin-bottom: 4px; }}
+        .q-figure img {{ max-width: 100%; border-radius: 8px; }}
+        .cms-divider {{ border: 0; border-top: 1px solid #cbd5e1; margin: 24px 0; }}
     </style>
 </head>
 <body>
-    <p class="engine-tag">Engine: Hugo Fast Compiler</p>
-    <h1>{bundle.page_id}</h1>
-    <div>
-        <pre>{source_content}</pre>
-    </div>
+{body_html}
 </body>
 </html>
 """
-        return html.encode("utf-8")
+        return compiled_html.encode("utf-8")

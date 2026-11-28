@@ -27,3 +27,8 @@ class UnsupportedEngineError(DomainException):
 class BuildExecutionError(DomainException):
     def __init__(self, message: str):
         super().__init__(f"Build failed: {message}")
+
+
+class PageConflictError(DomainException):
+    def __init__(self, message: str):
+        super().__init__(message)

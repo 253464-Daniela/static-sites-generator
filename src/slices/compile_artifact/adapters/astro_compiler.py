@@ -1,42 +1,82 @@
-from pathlib import Path
+import html
 from src.core.entities import SourceBundle
+from src.slices.compile_artifact.adapters.render_helpers import (
+    build_seo_and_beacon_head,
+    read_bundle_contents,
+    render_blocks_html,
+)
+
 
 class AstroCompilerAdapter:
     def compile(self, bundle: SourceBundle) -> bytes:
-        # Locate index.md in bundle files
-        source_content = ""
-        for f in bundle.files:
-            if f.endswith("index.md"):
-                try:
-                    with open(f, "r", encoding="utf-8") as sf:
-                        source_content = sf.read()
-                except Exception:
-                    pass
-                break
+        spec, contents = read_bundle_contents(
+            bundle, ("render_spec.json", "index.md")
+        )
+        metadata = spec.get("metadata") or {}
+        blocks = spec.get("blocks") or []
+        slug = str(spec.get("slug") or bundle.page_id)
 
-        # Render HTML from source
-        html = f"""<!DOCTYPE html>
+        head_meta = build_seo_and_beacon_head(
+            metadata, default_title=f"Astro Page - {bundle.page_id}"
+        )
+
+        if spec:
+            blocks_html, _ = render_blocks_html(blocks, block_class_prefix="astro-block")
+            heading_title = html.escape(
+                str(metadata.get("title") or metadata.get("seo_title") or slug)
+            )
+            author = metadata.get("author")
+            author_html = (
+                f'<p class="meta">Por {html.escape(str(author))}</p>'
+                if author
+                else ""
+            )
+            main_html = f"""
+    <header>
+        <span class="badge">Engine: Astro Static</span>
+        <h1>{heading_title}</h1>
+        {author_html}
+    </header>
+    <main>
+        {blocks_html}
+    </main>"""
+        else:
+            escaped_source = html.escape(contents.get("index.md", ""))
+            main_html = f"""
+    <header>
+        <span class="badge">Engine: Astro Static</span>
+        <h1>Página compilada: {html.escape(bundle.page_id)}</h1>
+    </header>
+    <main>
+        <pre>{escaped_source}</pre>
+    </main>"""
+
+        compiled_html = f"""<!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Astro Page - {bundle.page_id}</title>
+    {head_meta}
     <style>
-        body {{ font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #222; }}
+        body {{ font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #1e293b; }}
         header {{ border-bottom: 2px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 24px; }}
-        pre {{ background: #1e293b; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; }}
-        blockquote {{ border-left: 4px solid #3b82f6; margin: 0; padding-left: 16px; color: #475569; font-style: italic; }}
+        pre {{ background: #0f172a; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; }}
+        blockquote {{ border-left: 4px solid #3b82f6; margin: 16px 0; padding: 8px 16px; color: #475569; font-style: italic; background: #f8fafc; }}
         .badge {{ display: inline-block; background: #e0f2fe; color: #0369a1; padding: 4px 8px; border-radius: 4px; font-size: 0.85rem; font-weight: 600; }}
+        .callout {{ border-left: 4px solid #0284c7; background: #f0f9ff; padding: 12px 16px; border-radius: 6px; margin: 16px 0; }}
+        .callout-warning {{ border-left-color: #d97706; background: #fffbeb; }}
+        .callout-danger {{ border-left-color: #dc2626; background: #fef2f2; }}
+        .callout-tip {{ border-left-color: #16a34a; background: #f0fdf4; }}
+        .callout-title {{ font-weight: 700; margin-bottom: 4px; }}
+        .code-card {{ border-radius: 8px; overflow: hidden; border: 1px solid #cbd5e1; margin: 16px 0; }}
+        .code-header {{ display: flex; justify-content: space-between; background: #1e293b; color: #cbd5e1; padding: 6px 12px; font-size: 0.8rem; }}
+        .code-card pre {{ margin: 0; border-radius: 0; }}
+        .q-figure img {{ max-width: 100%; border-radius: 8px; }}
+        .cms-divider {{ border: 0; border-top: 1px solid #cbd5e1; margin: 24px 0; }}
     </style>
 </head>
 <body>
-    <header>
-        <span class="badge">Engine: Astro Static</span>
-        <h1>Página compilada: {bundle.page_id}</h1>
-    </header>
-    <main>
-        <pre>{source_content}</pre>
-    </main>
+{main_html}
     <footer>
         <hr/>
         <p><small>Compilado por static_pages_generator (Astro Compiler Slice)</small></p>
@@ -44,4 +84,4 @@ class AstroCompilerAdapter:
 </body>
 </html>
 """
-        return html.encode("utf-8")
+        return compiled_html.encode("utf-8")

@@ -2,6 +2,7 @@ import json
 import re
 from typing import Dict, Any, List
 from src.core.entities import CanvasBlock
+from src.slices.compile_artifact.adapters.render_helpers import sanitize_url
 
 
 def _to_css_prop(key: str) -> str:
@@ -9,7 +10,19 @@ def _to_css_prop(key: str) -> str:
 
 
 def _sanitize_css_val(val: Any) -> str:
-    return str(val).replace(";", "").replace("<", "").replace(">", "").strip()
+    cleaned = (
+        str(val)
+        .replace(";", "")
+        .replace("<", "")
+        .replace(">", "")
+        .replace("{", "")
+        .replace("}", "")
+        .replace('"', "'")
+        .strip()
+    )
+    if "javascript:" in cleaned.lower() or "expression(" in cleaned.lower():
+        return ""
+    return cleaned
 
 
 class QuartoSourceTransformer:
@@ -98,7 +111,8 @@ class QuartoSourceTransformer:
             elif b_type == "CODE":
                 body.append(f"```{payload.get('language', 'python')}\n{payload.get('code', '')}\n```\n")
             elif b_type == "IMAGE":
-                body.append(f"![{payload.get('caption', '')}]({payload.get('url', '')})\n")
+                safe_url = sanitize_url(payload.get("url", ""))
+                body.append(f"![{payload.get('caption', '')}]({safe_url})\n")
             elif b_type == "QUOTE":
                 quote_line = f"> {payload.get('text', '')}"
                 if payload.get("author"):
