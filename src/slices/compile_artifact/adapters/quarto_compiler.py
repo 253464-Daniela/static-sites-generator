@@ -88,6 +88,20 @@ class QuartoCompilerAdapter:
                 if theme_cfg.get(src_key):
                     base[dst_key] = str(theme_cfg[src_key])
 
+        blog_layer = template.get("blog_layer") if isinstance(template, dict) else None
+        if isinstance(blog_layer, dict):
+            for src_key, dst_key in (
+                ("accentColor", "primary"),
+                ("surfaceSubtle", "bg"),
+                ("surfaceBg", "surface"),
+                ("textPrimary", "text"),
+                ("textSecondary", "muted"),
+                ("borderColor", "border"),
+                ("bodyFont", "font"),
+            ):
+                if blog_layer.get(src_key):
+                    base[dst_key] = str(blog_layer[src_key])
+
         base.setdefault("max_width", "860px")
         base["name"] = preset_name
         return base

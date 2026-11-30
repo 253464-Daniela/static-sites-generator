@@ -422,6 +422,88 @@ def build_toc_html(
     )
 
 
+def _clean_css_value(val: Any, fallback: str) -> str:
+    if val is None or val == "":
+        return fallback
+    cleaned = (
+        str(val)
+        .replace(";", "")
+        .replace("<", "")
+        .replace(">", "")
+        .replace("{", "")
+        .replace("}", "")
+        .strip()
+    )
+    if not cleaned or "javascript:" in cleaned.lower() or "expression(" in cleaned.lower():
+        return fallback
+    return cleaned
+
+
+def build_theme_css_vars(
+    metadata: Dict[str, Any], template: Dict[str, Any]
+) -> str:
+    blog_layer = (
+        template.get("blog_layer")
+        if isinstance(template, dict) and isinstance(template.get("blog_layer"), dict)
+        else {}
+    )
+    palette = (
+        blog_layer.get("palette")
+        if isinstance(blog_layer.get("palette"), dict)
+        else {}
+    )
+    tpl_typo = (
+        blog_layer.get("typography")
+        if isinstance(blog_layer.get("typography"), dict)
+        else {}
+    )
+    doc_typo = (
+        metadata.get("typography")
+        if isinstance(metadata, dict) and isinstance(metadata.get("typography"), dict)
+        else {}
+    )
+
+    bg = _clean_css_value(blog_layer.get("surfaceSubtle") or palette.get("bg"), "#f8fafc")
+    surface = _clean_css_value(blog_layer.get("surfaceBg") or palette.get("surface"), "#ffffff")
+    text = _clean_css_value(blog_layer.get("textPrimary") or palette.get("text"), "#1e293b")
+    muted = _clean_css_value(blog_layer.get("textSecondary") or palette.get("muted"), "#64748b")
+    accent = _clean_css_value(blog_layer.get("accentColor") or palette.get("accent"), "#2563eb")
+    border = _clean_css_value(blog_layer.get("borderColor") or palette.get("border"), "#e2e8f0")
+
+    heading_font = _clean_css_value(
+        blog_layer.get("headingFont") or tpl_typo.get("headingFont") or doc_typo.get("headingFont"),
+        "system-ui, -apple-system, sans-serif",
+    )
+    body_font = _clean_css_value(
+        blog_layer.get("bodyFont") or tpl_typo.get("bodyFont") or doc_typo.get("bodyFont"),
+        "system-ui, -apple-system, sans-serif",
+    )
+    code_font = _clean_css_value(
+        blog_layer.get("codeFont") or tpl_typo.get("codeFont") or doc_typo.get("codeFont"),
+        "ui-monospace, SFMono-Regular, monospace",
+    )
+    raw_size = blog_layer.get("baseFontSize") or tpl_typo.get("fontSize") or doc_typo.get("fontSize") or 16
+    raw_lh = blog_layer.get("lineHeight") or tpl_typo.get("lineHeight") or doc_typo.get("lineHeight") or 1.7
+    font_size = _clean_css_value(raw_size, "16")
+    line_height = _clean_css_value(raw_lh, "1.7")
+
+    return (
+        ":root {\n"
+        f"            --bg: {bg};\n"
+        f"            --surface: {surface};\n"
+        f"            --text: {text};\n"
+        f"            --muted: {muted};\n"
+        f"            --accent: {accent};\n"
+        f"            --border: {border};\n"
+        f"            --font-heading: {heading_font};\n"
+        f"            --font-body: {body_font};\n"
+        f"            --font-code: {code_font};\n"
+        f"            --font-size-base: {font_size}px;\n"
+        f"            --line-height-base: {line_height};\n"
+        "        }"
+    )
+
+
 COMMON_BLOCK_AND_LANDING_CSS = """
         .code-card { border-radius: 10px; overflow: hidden; border: 1px solid #1e293b; margin: 18px 0; }
         .code-header { display: flex; justify-content: space-between; align-items: center; background: #1e293b; color: #cbd5e1; padding: 8px 14px; font-size: 0.8rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

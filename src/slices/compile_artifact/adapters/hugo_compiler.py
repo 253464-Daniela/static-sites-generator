@@ -4,6 +4,7 @@ from src.slices.compile_artifact.adapters.render_helpers import (
     CODE_COPY_SCRIPT,
     COMMON_BLOCK_AND_LANDING_CSS,
     build_seo_and_beacon_head,
+    build_theme_css_vars,
     build_toc_html,
     read_bundle_contents,
     render_blocks_html,
@@ -16,10 +17,12 @@ class HugoCompilerAdapter:
             bundle, ("render_spec.json", "_index.md", "index.html")
         )
         metadata = spec.get("metadata") or {}
+        template = spec.get("template") or {}
         blocks = spec.get("blocks") or []
         slug = str(spec.get("slug") or bundle.page_id)
         content_type = str(spec.get("content_type") or "")
         is_landing = content_type.upper() == "LANDING_GENERIC"
+        theme_css_vars = build_theme_css_vars(metadata, template)
 
         head_meta = build_seo_and_beacon_head(
             metadata, default_title=f"Hugo Site - {bundle.page_id}"
@@ -58,14 +61,18 @@ class HugoCompilerAdapter:
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {head_meta}
     <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #1e293b; }}
+        {theme_css_vars}
+        body {{ font-family: var(--font-body); font-size: var(--font-size-base); line-height: var(--line-height-base); max-width: 860px; margin: 32px auto; padding: 32px 28px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 14px; }}
+        h1, h2, h3, h4 {{ font-family: var(--font-heading); color: var(--text); }}
+        code, pre {{ font-family: var(--font-code); }}
         .engine-tag {{ color: #d97706; font-weight: bold; }}
+        .lead {{ color: var(--muted); font-size: 1.05rem; margin: 8px 0 0; }}
         pre {{ background: #0f172a; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; }}
-        blockquote {{ border-left: 4px solid #d97706; margin: 16px 0; padding: 8px 16px; color: #475569; }}
-        .callout {{ border-left: 4px solid #d97706; background: #fffbeb; padding: 12px 16px; border-radius: 6px; margin: 16px 0; }}
+        blockquote {{ border-left: 4px solid var(--accent); margin: 16px 0; padding: 8px 16px; color: var(--muted); }}
+        .callout {{ border-left: 4px solid var(--accent); background: #fffbeb; padding: 12px 16px; border-radius: 6px; margin: 16px 0; }}
         .callout-title {{ font-weight: 700; margin-bottom: 4px; }}
         .q-figure img {{ max-width: 100%; border-radius: 8px; }}
-        .cms-divider {{ border: 0; border-top: 1px solid #cbd5e1; margin: 24px 0; }}
+        .cms-divider {{ border: 0; border-top: 1px solid var(--border); margin: 24px 0; }}
         {COMMON_BLOCK_AND_LANDING_CSS}
     </style>
 </head>

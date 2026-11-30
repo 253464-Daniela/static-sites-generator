@@ -285,11 +285,19 @@ def test_landing_sections_code_copy_and_metadata_hiding(client, internal_headers
         "slug": slug,
         "content_type": "LANDING_GENERIC",
         "engine_hint": "astro",
+        "frozen_template": {
+            "blog_layer": {
+                "accentColor": "#10b981",
+                "surfaceBg": "#fefce8",
+                "headingFont": "Georgia, serif",
+            }
+        },
         "metadata_values": {
             "title": "Mi Producto",
             "description": "Resumen de producto",
             "author": "Autor Oculto",
             "show_toc": True,
+            "typography": {"bodyFont": "Inter, sans-serif", "fontSize": 18},
         },
         "canvas_blocks": [
             {
@@ -409,3 +417,10 @@ def test_landing_sections_code_copy_and_metadata_hiding(client, internal_headers
     # Landing hides blog author and TOC
     assert "Autor Oculto" not in html_text
     assert 'class="toc-box"' not in html_text
+
+    # Template colors and typography applied
+    assert "--accent: #10b981;" in html_text
+    assert "--surface: #fefce8;" in html_text
+    assert "--font-heading: Georgia, serif;" in html_text
+    assert "--font-body: Inter, sans-serif;" in html_text
+    assert "--font-size-base: 18px;" in html_text
