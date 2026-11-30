@@ -1,7 +1,10 @@
 import html
 from src.core.entities import SourceBundle
 from src.slices.compile_artifact.adapters.render_helpers import (
+    CODE_COPY_SCRIPT,
+    COMMON_BLOCK_AND_LANDING_CSS,
     build_seo_and_beacon_head,
+    build_toc_html,
     read_bundle_contents,
     render_blocks_html,
 )
@@ -15,19 +18,27 @@ class HugoCompilerAdapter:
         metadata = spec.get("metadata") or {}
         blocks = spec.get("blocks") or []
         slug = str(spec.get("slug") or bundle.page_id)
+        content_type = str(spec.get("content_type") or "")
+        is_landing = content_type.upper() == "LANDING_GENERIC"
 
         head_meta = build_seo_and_beacon_head(
             metadata, default_title=f"Hugo Site - {bundle.page_id}"
         )
 
         if spec:
-            blocks_html, _ = render_blocks_html(blocks, block_class_prefix="hugo-block")
+            blocks_html, toc_entries = render_blocks_html(blocks, block_class_prefix="hugo-block")
+            toc_html = build_toc_html(metadata, content_type, toc_entries)
             heading_title = html.escape(
                 str(metadata.get("title") or metadata.get("seo_title") or slug)
             )
+            description = metadata.get("description")
+            desc_html = f'<p class="lead">{html.escape(str(description))}</p>' if description else ""
+            tag_html = "" if is_landing else '<p class="engine-tag">Engine: Hugo Fast Compiler</p>'
             body_html = f"""
-    <p class="engine-tag">Engine: Hugo Fast Compiler</p>
+    {tag_html}
     <h1>{heading_title}</h1>
+    {desc_html}
+    {toc_html}
     <main>
         {blocks_html}
     </main>"""
@@ -55,10 +66,12 @@ class HugoCompilerAdapter:
         .callout-title {{ font-weight: 700; margin-bottom: 4px; }}
         .q-figure img {{ max-width: 100%; border-radius: 8px; }}
         .cms-divider {{ border: 0; border-top: 1px solid #cbd5e1; margin: 24px 0; }}
+        {COMMON_BLOCK_AND_LANDING_CSS}
     </style>
 </head>
 <body>
 {body_html}
+{CODE_COPY_SCRIPT}
 </body>
 </html>
 """

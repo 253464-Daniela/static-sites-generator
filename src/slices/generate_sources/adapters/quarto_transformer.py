@@ -119,12 +119,30 @@ class QuartoSourceTransformer:
                     quote_line += f"\n> — *{payload['author']}*"
                 body.append(quote_line + "\n")
             elif b_type == "SECTION":
-                sec_title = payload.get("title", "")
-                sec_body = payload.get("text", "")
-                section_md = f"\n---\n### {sec_title}\n"
-                if sec_body:
-                    section_md += f"\n{sec_body}\n"
-                body.append(section_md)
+                variant = str(payload.get("variant") or "").lower()
+                if variant in ("hero", "features", "stats", "cta", "faq", "contact"):
+                    sec_title = payload.get("title", "")
+                    sec_body = payload.get("text", "")
+                    items = payload.get("landingItems") or []
+                    lines = ["\n---"]
+                    if sec_title:
+                        lines.append(f"## {sec_title}\n")
+                    if sec_body:
+                        lines.append(f"{sec_body}\n")
+                    for item in items:
+                        if isinstance(item, dict):
+                            badge = f"{item['badge']} " if item.get("badge") else ""
+                            lines.append(f"- **{badge}{item.get('title', '')}**: {item.get('description', '')}")
+                    if payload.get("ctaLabel"):
+                        lines.append(f"\n[{payload.get('ctaLabel')}]({sanitize_url(payload.get('ctaUrl')) or '#'})\n")
+                    body.append("\n".join(lines) + "\n")
+                else:
+                    sec_title = payload.get("title", "")
+                    sec_body = payload.get("text", "")
+                    section_md = f"\n---\n### {sec_title}\n"
+                    if sec_body:
+                        section_md += f"\n{sec_body}\n"
+                    body.append(section_md)
 
             serialized_blocks.append(
                 {

@@ -1,7 +1,10 @@
 import html
 from src.core.entities import SourceBundle
 from src.slices.compile_artifact.adapters.render_helpers import (
+    CODE_COPY_SCRIPT,
+    COMMON_BLOCK_AND_LANDING_CSS,
     build_seo_and_beacon_head,
+    build_toc_html,
     read_bundle_contents,
     render_blocks_html,
 )
@@ -15,28 +18,47 @@ class AstroCompilerAdapter:
         metadata = spec.get("metadata") or {}
         blocks = spec.get("blocks") or []
         slug = str(spec.get("slug") or bundle.page_id)
+        content_type = str(spec.get("content_type") or "")
+        is_landing = content_type.upper() == "LANDING_GENERIC"
 
         head_meta = build_seo_and_beacon_head(
             metadata, default_title=f"Astro Page - {bundle.page_id}"
         )
 
         if spec:
-            blocks_html, _ = render_blocks_html(blocks, block_class_prefix="astro-block")
+            blocks_html, toc_entries = render_blocks_html(blocks, block_class_prefix="astro-block")
+            toc_html = build_toc_html(metadata, content_type, toc_entries)
             heading_title = html.escape(
                 str(metadata.get("title") or metadata.get("seo_title") or slug)
             )
-            author = metadata.get("author")
-            author_html = (
-                f'<p class="meta">Por {html.escape(str(author))}</p>'
-                if author
+            description = metadata.get("description")
+            desc_html = (
+                f'<p class="lead">{html.escape(str(description))}</p>'
+                if description
                 else ""
             )
-            main_html = f"""
+            if is_landing:
+                header_html = f"""
+    <header>
+        <h1>{heading_title}</h1>
+        {desc_html}
+    </header>"""
+            else:
+                author = metadata.get("author")
+                author_html = (
+                    f'<p class="meta">Por {html.escape(str(author))}</p>'
+                    if author
+                    else ""
+                )
+                header_html = f"""
     <header>
         <span class="badge">Engine: Astro Static</span>
         <h1>{heading_title}</h1>
+        {desc_html}
         {author_html}
-    </header>
+    </header>"""
+            main_html = f"""{header_html}
+    {toc_html}
     <main>
         {blocks_html}
     </main>"""
@@ -68,11 +90,10 @@ class AstroCompilerAdapter:
         .callout-danger {{ border-left-color: #dc2626; background: #fef2f2; }}
         .callout-tip {{ border-left-color: #16a34a; background: #f0fdf4; }}
         .callout-title {{ font-weight: 700; margin-bottom: 4px; }}
-        .code-card {{ border-radius: 8px; overflow: hidden; border: 1px solid #cbd5e1; margin: 16px 0; }}
-        .code-header {{ display: flex; justify-content: space-between; background: #1e293b; color: #cbd5e1; padding: 6px 12px; font-size: 0.8rem; }}
-        .code-card pre {{ margin: 0; border-radius: 0; }}
+        .lead {{ color: #475569; font-size: 1.05rem; margin: 8px 0 0; }}
         .q-figure img {{ max-width: 100%; border-radius: 8px; }}
         .cms-divider {{ border: 0; border-top: 1px solid #cbd5e1; margin: 24px 0; }}
+        {COMMON_BLOCK_AND_LANDING_CSS}
     </style>
 </head>
 <body>
@@ -81,6 +102,7 @@ class AstroCompilerAdapter:
         <hr/>
         <p><small>Compilado por static_pages_generator (Astro Compiler Slice)</small></p>
     </footer>
+    {CODE_COPY_SCRIPT}
 </body>
 </html>
 """

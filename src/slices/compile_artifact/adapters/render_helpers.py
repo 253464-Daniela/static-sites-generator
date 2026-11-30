@@ -1,6 +1,7 @@
 import html
 import json
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -32,7 +33,9 @@ def sanitize_url(raw_url: Any) -> str:
 
 
 def slugify_anchor(text: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", text.lower()).strip("-")
+    normalized = unicodedata.normalize("NFD", text)
+    ascii_text = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", ascii_text.lower()).strip("-")
     return slug or "section"
 
 
@@ -177,15 +180,16 @@ def render_blocks_html(
         elif b_type == "CODE":
             lang = str(_payload_field(payload, "language", default="text") or "text")
             code = str(payload.get("code", ""))
-            filename = str(payload.get("filename", "") or "")
+            filename = str(payload.get("filename", "") or "snippet")
             caption = str(payload.get("caption", "") or "")
             code_theme = str(style_cfg.get("theme", "dark")).lower()
             is_light = code_theme in {"light", "github", "solarized-light"}
             theme_cls = "code-light" if is_light else "code-dark"
-            filename_html = (
-                f'<span class="code-filename">{html.escape(filename)}</span>'
-                if filename
-                else ""
+            code_lines = code.split("\n")
+            lines_html = "".join(
+                f'<span class="code-line"><span class="code-ln">{line_idx}</span>'
+                f'<span>{html.escape(line) if line else " "}</span></span>'
+                for line_idx, line in enumerate(code_lines, start=1)
             )
             caption_html = (
                 f'<div class="code-caption">{html.escape(caption)}</div>'
@@ -194,8 +198,17 @@ def render_blocks_html(
             )
             rendered.append(
                 f'<div class="code-card {theme_cls} {cls}"{style_attr}>'
-                f'<div class="code-header"><span class="code-lang">{html.escape(lang)}</span>{filename_html}</div>'
-                f'<pre><code class="language-{html.escape(lang)}">{html.escape(code)}</code></pre>'
+                f'<div class="code-header">'
+                f'<div class="code-header-left">'
+                f'<span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span>'
+                f'<span class="code-filename">{html.escape(filename)}</span>'
+                f'</div>'
+                f'<div class="code-header-right">'
+                f'<span class="code-lang">{html.escape(lang.upper())}</span>'
+                f'<button type="button" class="code-copy-btn" data-code="{html.escape(code, quote=True)}">Copiar</button>'
+                f'</div>'
+                f'</div>'
+                f'<pre class="code-pre"><code class="language-{html.escape(lang)}">{lines_html}</code></pre>'
                 f"{caption_html}"
                 f"</div>"
             )
@@ -258,6 +271,115 @@ def render_blocks_html(
                 )
             elif variant == "divider":
                 rendered.append(f'<hr class="cms-divider {cls}"{style_attr} />')
+            elif variant == "hero":
+                sec_title = str(payload.get("title", "") or "")
+                sec_text = str(payload.get("text", "") or "")
+                cta_label = str(payload.get("ctaLabel", "") or "")
+                cta_url = sanitize_url(payload.get("ctaUrl")) or "#"
+                sec_label = str(payload.get("secondaryLabel", "") or "")
+                sec_url = sanitize_url(payload.get("secondaryUrl")) or "#"
+                actions = []
+                if cta_label:
+                    actions.append(
+                        f'<a class="lp-btn lp-btn-primary" href="{html.escape(cta_url, quote=True)}">{html.escape(cta_label)}</a>'
+                    )
+                if sec_label:
+                    actions.append(
+                        f'<a class="lp-btn lp-btn-secondary" href="{html.escape(sec_url, quote=True)}">{html.escape(sec_label)}</a>'
+                    )
+                actions_html = f'<div class="lp-hero-actions">{"".join(actions)}</div>' if actions else ""
+                text_html = f"<p>{html.escape(sec_text)}</p>" if sec_text else ""
+                rendered.append(
+                    f'<section id="hero" class="lp-hero {cls}"{style_attr}>'
+                    f"<h2>{html.escape(sec_title)}</h2>{text_html}{actions_html}</section>"
+                )
+            elif variant == "features":
+                sec_title = str(payload.get("title", "") or "")
+                items = payload.get("landingItems") or []
+                cards_html = "".join(
+                    '<div class="lp-card">'
+                    + (f'<div class="lp-card-badge">{html.escape(str(item.get("badge", "")))}</div>' if isinstance(item, dict) and item.get("badge") else "")
+                    + f'<strong>{html.escape(str(item.get("title", "") if isinstance(item, dict) else item))}</strong>'
+                    + f'<p>{html.escape(str(item.get("description", "") if isinstance(item, dict) else ""))}</p>'
+                    + "</div>"
+                    for item in items
+                )
+                title_html = f"<h2>{html.escape(sec_title)}</h2>" if sec_title else ""
+                rendered.append(
+                    f'<section id="features" class="lp-section {cls}"{style_attr}>'
+                    f'{title_html}<div class="lp-grid">{cards_html}</div></section>'
+                )
+            elif variant == "stats":
+                sec_title = str(payload.get("title", "") or "")
+                items = payload.get("landingItems") or []
+                cards_html = "".join(
+                    '<div class="lp-stat-card">'
+                    + f'<div class="lp-stat-val">{html.escape(str(item.get("title", "") if isinstance(item, dict) else item))}</div>'
+                    + f'<div class="lp-stat-label">{html.escape(str(item.get("description", "") if isinstance(item, dict) else ""))}</div>'
+                    + "</div>"
+                    for item in items
+                )
+                title_html = f"<h2>{html.escape(sec_title)}</h2>" if sec_title else ""
+                rendered.append(
+                    f'<section id="estadisticas" class="lp-section {cls}"{style_attr}>'
+                    f'{title_html}<div class="lp-grid lp-stats-grid">{cards_html}</div></section>'
+                )
+            elif variant == "cta":
+                sec_title = str(payload.get("title", "") or "")
+                sec_text = str(payload.get("text", "") or "")
+                cta_label = str(payload.get("ctaLabel", "") or "")
+                cta_url = sanitize_url(payload.get("ctaUrl")) or "#"
+                text_html = f"<p>{html.escape(sec_text)}</p>" if sec_text else ""
+                btn_html = (
+                    f'<a class="lp-cta-btn" href="{html.escape(cta_url, quote=True)}">{html.escape(cta_label)}</a>'
+                    if cta_label
+                    else ""
+                )
+                rendered.append(
+                    f'<section id="cta" class="lp-cta {cls}"{style_attr}>'
+                    f"<div><strong>{html.escape(sec_title)}</strong>{text_html}</div>{btn_html}</section>"
+                )
+            elif variant == "faq":
+                sec_title = str(payload.get("title", "") or "")
+                items = payload.get("landingItems") or []
+                faq_html = "".join(
+                    '<details class="lp-faq-item">'
+                    + f'<summary>{html.escape(str(item.get("title", "") if isinstance(item, dict) else item))}</summary>'
+                    + f'<p>{html.escape(str(item.get("description", "") if isinstance(item, dict) else ""))}</p>'
+                    + "</details>"
+                    for item in items
+                )
+                title_html = f"<h2>{html.escape(sec_title)}</h2>" if sec_title else ""
+                rendered.append(
+                    f'<section id="faq" class="lp-section {cls}"{style_attr}>'
+                    f'{title_html}<div class="lp-faq-list">{faq_html}</div></section>'
+                )
+            elif variant == "contact":
+                sec_title = str(payload.get("title", "") or "Contáctanos")
+                sec_text = str(payload.get("text", "") or "")
+                cta_label = str(payload.get("ctaLabel", "") or "Enviar mensaje")
+                action_url = sanitize_url(payload.get("ctaUrl"))
+                email = str(_payload_field(payload, "cite", "email", default="") or "").strip()
+                form_action = action_url or (f"mailto:{email}" if email else "#contacto")
+                form_method = "POST" if action_url else "GET"
+                desc_html = f'<p class="lp-contact-desc">{html.escape(sec_text)}</p>' if sec_text else ""
+                email_html = (
+                    f'<p class="lp-contact-email">Correo directo: <a href="mailto:{html.escape(email, quote=True)}">{html.escape(email)}</a></p>'
+                    if email
+                    else ""
+                )
+                rendered.append(
+                    f'<section id="contacto" class="lp-contact {cls}"{style_attr}>'
+                    f"<h2>{html.escape(sec_title)}</h2>{desc_html}{email_html}"
+                    f'<form class="lp-contact-form" action="{html.escape(form_action, quote=True)}" method="{form_method}">'
+                    f'<div class="lp-contact-row">'
+                    f'<input type="text" name="name" required placeholder="Tu nombre" />'
+                    f'<input type="email" name="email" required placeholder="Tu correo electrónico" />'
+                    f"</div>"
+                    f'<textarea name="message" rows="4" required placeholder="Escribe tu mensaje..."></textarea>'
+                    f'<button type="submit" class="lp-btn lp-btn-primary">{html.escape(cta_label)}</button>'
+                    f"</form></section>"
+                )
             else:
                 sec_title = str(payload.get("title", ""))
                 sec_text = str(payload.get("text", ""))
@@ -276,3 +398,96 @@ def render_blocks_html(
                 )
 
     return "\n        ".join(rendered), toc_entries
+
+
+def build_toc_html(
+    metadata: Dict[str, Any],
+    content_type: str,
+    toc_entries: List[Tuple[int, str, str]],
+) -> str:
+    if str(content_type or "").upper() == "LANDING_GENERIC":
+        return ""
+    show_toc = bool(metadata.get("show_toc") or metadata.get("showToc") or metadata.get("toc"))
+    if not show_toc or not toc_entries:
+        return ""
+    items = "\n".join(
+        f'<li class="{"toc-sub" if lvl >= 3 else ""}"><a href="#{html.escape(anchor)}">{html.escape(txt)}</a></li>'
+        for lvl, txt, anchor in toc_entries
+    )
+    return (
+        '<nav class="toc-box" aria-label="Tabla de contenidos">'
+        '<div class="toc-title">Contenido</div>'
+        f'<ul class="toc-list">{items}</ul>'
+        "</nav>"
+    )
+
+
+COMMON_BLOCK_AND_LANDING_CSS = """
+        .code-card { border-radius: 10px; overflow: hidden; border: 1px solid #1e293b; margin: 18px 0; }
+        .code-header { display: flex; justify-content: space-between; align-items: center; background: #1e293b; color: #cbd5e1; padding: 8px 14px; font-size: 0.8rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+        .code-header-left { display: flex; align-items: center; gap: 10px; }
+        .code-dots { display: inline-flex; gap: 5px; }
+        .code-dots i { width: 9px; height: 9px; border-radius: 999px; background: #475569; display: inline-block; }
+        .code-header-right { display: flex; align-items: center; gap: 8px; }
+        .code-lang { font-size: 0.72rem; padding: 2px 7px; border-radius: 5px; background: #0f172a; color: #94a3b8; border: 1px solid #334155; }
+        .code-copy-btn { font-size: 0.75rem; padding: 3px 9px; border-radius: 5px; border: 1px solid #475569; background: transparent; color: #e2e8f0; cursor: pointer; }
+        .code-copy-btn:hover { background: #334155; }
+        .code-card pre, .code-pre { margin: 0; border-radius: 0; background: #0f172a; color: #f8fafc; padding: 14px 16px; overflow-x: auto; font-size: 0.9rem; line-height: 1.6; }
+        .code-line { display: flex; gap: 14px; }
+        .code-ln { color: #64748b; user-select: none; min-width: 18px; text-align: right; }
+        .code-caption { margin: 0; padding: 6px 14px 10px; font-size: 0.82rem; color: #94a3b8; background: #0f172a; }
+        blockquote p, .callout p { margin: 0; }
+        .toc-box { margin: 0 0 24px; padding: 16px 20px; border: 1px solid var(--border, #e2e8f0); border-radius: 10px; background: var(--surface, #f8fafc); }
+        .toc-title { font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted, #64748b); margin-bottom: 8px; }
+        .toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+        .toc-list li.toc-sub { padding-left: 16px; font-size: 0.92rem; }
+        .toc-list a { color: var(--accent, #2563eb); text-decoration: none; font-weight: 500; }
+        .toc-list a:hover { text-decoration: underline; }
+        .lp-hero { margin: 24px 0; padding: 36px 24px; border-radius: 14px; border: 1px solid var(--border, #e2e8f0); background: var(--surface, #f8fafc); text-align: center; }
+        .lp-hero h2 { margin: 0 0 10px; font-size: 1.75rem; }
+        .lp-hero p { margin: 0 auto 20px; max-width: 580px; color: var(--muted, #64748b); }
+        .lp-hero-actions { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
+        .lp-btn { display: inline-block; padding: 10px 20px; border-radius: 8px; font-weight: 600; text-decoration: none; font-size: 0.95rem; }
+        .lp-btn-primary { background: var(--accent, #2563eb); color: #ffffff !important; }
+        .lp-btn-secondary { background: var(--surface, #ffffff); border: 1px solid var(--border, #e2e8f0); color: var(--text, #1e293b) !important; }
+        .lp-section { margin: 28px 0; }
+        .lp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+        .lp-card, .lp-stat-card { padding: 18px; border-radius: 12px; border: 1px solid var(--border, #e2e8f0); background: var(--surface, #f8fafc); }
+        .lp-card-badge { font-size: 1.4rem; margin-bottom: 8px; }
+        .lp-card p { margin: 6px 0 0; color: var(--muted, #64748b); font-size: 0.92rem; }
+        .lp-stat-card { text-align: center; }
+        .lp-stat-val { font-size: 1.75rem; font-weight: 800; color: var(--accent, #2563eb); }
+        .lp-stat-label { font-size: 0.88rem; color: var(--muted, #64748b); margin-top: 4px; }
+        .lp-cta { margin: 26px 0; padding: 24px 26px; border-radius: 14px; background: var(--accent, #2563eb); color: #ffffff; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+        .lp-cta strong { font-size: 1.2rem; display: block; }
+        .lp-cta p { margin: 4px 0 0; opacity: 0.92; }
+        .lp-cta-btn { background: #ffffff; color: var(--accent, #2563eb) !important; padding: 10px 20px; border-radius: 8px; font-weight: 700; text-decoration: none; white-space: nowrap; }
+        .lp-faq-list { display: flex; flex-direction: column; gap: 10px; }
+        .lp-faq-item { border: 1px solid var(--border, #e2e8f0); border-radius: 10px; padding: 12px 16px; background: var(--surface, #f8fafc); }
+        .lp-faq-item summary { font-weight: 600; cursor: pointer; }
+        .lp-faq-item p { margin: 8px 0 0; color: var(--muted, #64748b); }
+        .lp-contact { margin: 28px 0; padding: 24px; border-radius: 14px; border: 1px solid var(--border, #e2e8f0); background: var(--surface, #f8fafc); }
+        .lp-contact h2 { margin: 0 0 6px; }
+        .lp-contact-desc { margin: 0 0 10px; color: var(--muted, #64748b); }
+        .lp-contact-email { margin: 0 0 14px; font-size: 0.92rem; }
+        .lp-contact-form { display: flex; flex-direction: column; gap: 10px; }
+        .lp-contact-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+        .lp-contact-form input, .lp-contact-form textarea { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border, #e2e8f0); background: #ffffff; color: var(--text, #1e293b); font: inherit; box-sizing: border-box; }
+        .lp-contact-form button { border: none; cursor: pointer; align-self: flex-start; }
+"""
+
+
+CODE_COPY_SCRIPT = """<script>
+      document.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('.code-copy-btn') : null;
+        if (!btn) return;
+        var code = btn.getAttribute('data-code') || '';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(code).then(function () {
+            var old = btn.textContent;
+            btn.textContent = 'Copiado';
+            setTimeout(function () { btn.textContent = old || 'Copiar'; }, 1500);
+          });
+        }
+      });
+    </script>"""

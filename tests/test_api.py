@@ -276,3 +276,136 @@ def test_page_lifecycle_list_publish_archive_delete_and_integrity_auto_repair(
         client.get(f"/api/v1/pages/{deletable_id}", headers=internal_headers).status_code
         == 404
     )
+
+
+def test_landing_sections_code_copy_and_metadata_hiding(client, internal_headers):
+    slug = f"landing-sections-{uuid4().hex[:8]}"
+    payload = {
+        "document_id": str(uuid4()),
+        "slug": slug,
+        "content_type": "LANDING_GENERIC",
+        "engine_hint": "astro",
+        "metadata_values": {
+            "title": "Mi Producto",
+            "description": "Resumen de producto",
+            "author": "Autor Oculto",
+            "show_toc": True,
+        },
+        "canvas_blocks": [
+            {
+                "block_id": str(uuid4()),
+                "block_type": "HEADING",
+                "order_index": 1,
+                "content_payload": {"level": 2, "text": "Introducción"},
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "CODE",
+                "order_index": 2,
+                "content_payload": {
+                    "language": "ts",
+                    "filename": "ejemplo.ts",
+                    "code": "const x = 1;",
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 3,
+                "content_payload": {
+                    "variant": "hero",
+                    "title": "Hero Principal",
+                    "text": "Subtitulo hero",
+                    "ctaLabel": "Ir a contacto",
+                    "ctaUrl": "#contacto",
+                    "secondaryLabel": "Ver FAQ",
+                    "secondaryUrl": "#faq",
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 4,
+                "content_payload": {
+                    "variant": "features",
+                    "title": "Características",
+                    "landingItems": [
+                        {"badge": "⚡", "title": "Rápido", "description": "Muy veloz"}
+                    ],
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 5,
+                "content_payload": {
+                    "variant": "stats",
+                    "title": "Métricas",
+                    "landingItems": [{"title": "99.9%", "description": "Uptime"}],
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 6,
+                "content_payload": {
+                    "variant": "cta",
+                    "title": "Empieza hoy",
+                    "text": "Sin costo inicial",
+                    "ctaLabel": "Comenzar",
+                    "ctaUrl": "#hero",
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 7,
+                "content_payload": {
+                    "variant": "faq",
+                    "title": "Preguntas",
+                    "landingItems": [{"title": "¿Gratis?", "description": "Sí"}],
+                },
+            },
+            {
+                "block_id": str(uuid4()),
+                "block_type": "SECTION",
+                "order_index": 8,
+                "content_payload": {
+                    "variant": "contact",
+                    "title": "Contáctanos",
+                    "text": "Escríbenos pronto",
+                    "ctaLabel": "Enviar",
+                    "cite": "hola@example.com",
+                },
+            },
+        ],
+    }
+
+    res = client.post("/api/v1/pages", headers=internal_headers, json=payload)
+    assert res.status_code == 201
+    page_id = res.json()["page_id"]
+
+    artifact_res = client.get(
+        f"/api/v1/pages/{page_id}/content", headers=internal_headers
+    )
+    assert artifact_res.status_code == 200
+    html_text = artifact_res.text
+
+    # Landing sections with anchor IDs
+    for marker in (
+        'id="hero"',
+        'id="features"',
+        'id="estadisticas"',
+        'id="cta"',
+        'id="faq"',
+        'id="contacto"',
+        "hola@example.com",
+        "code-copy-btn",
+        "code-ln",
+        "ejemplo.ts",
+    ):
+        assert marker in html_text
+
+    # Landing hides blog author and TOC
+    assert "Autor Oculto" not in html_text
+    assert 'class="toc-box"' not in html_text

@@ -2,6 +2,8 @@ import html
 from typing import Any, Dict
 from src.core.entities import SourceBundle
 from src.slices.compile_artifact.adapters.render_helpers import (
+    CODE_COPY_SCRIPT,
+    COMMON_BLOCK_AND_LANDING_CSS,
     build_inline_style,
     build_seo_and_beacon_head,
     read_bundle_contents,
@@ -126,6 +128,8 @@ class QuartoCompilerAdapter:
         template = spec.get("template") or {}
         blocks = spec.get("blocks") or []
         slug = str(spec.get("slug") or bundle.page_id)
+        content_type = str(spec.get("content_type") or "")
+        is_landing = content_type.upper() == "LANDING_GENERIC"
 
         theme = self._resolve_theme(metadata, template)
         blocks_html, toc_entries = render_blocks_html(
@@ -141,9 +145,13 @@ class QuartoCompilerAdapter:
             else []
         )
         show_toc = (
-            bool(metadata.get("toc"))
-            or bool(metadata.get("show_toc"))
-            or ("toc" in regions)
+            not is_landing
+            and (
+                bool(metadata.get("toc"))
+                or bool(metadata.get("show_toc"))
+                or bool(metadata.get("showToc"))
+                or ("toc" in regions)
+            )
         )
         toc_html = ""
         if show_toc and toc_entries:
@@ -157,17 +165,28 @@ class QuartoCompilerAdapter:
                 <ul>{items}</ul>
             </nav>"""
 
-        meta_pills = [
-            f'<span class="meta-pill">Motor: Quarto ({html.escape(theme["name"])})</span>'
-        ]
-        if metadata.get("author"):
+        meta_html = ""
+        if not is_landing:
+            meta_pills = [
+                f'<span class="meta-pill">Motor: Quarto ({html.escape(theme["name"])})</span>'
+            ]
+            if metadata.get("author"):
+                meta_pills.append(
+                    f'<span class="meta-pill">Autor: {html.escape(str(metadata["author"]))}</span>'
+                )
             meta_pills.append(
-                f'<span class="meta-pill">Autor: {html.escape(str(metadata["author"]))}</span>'
+                f'<span class="meta-pill">ID: {html.escape(bundle.page_id)}</span>'
             )
-        meta_pills.append(
-            f'<span class="meta-pill">ID: {html.escape(bundle.page_id)}</span>'
+            meta_html = "\n            ".join(meta_pills)
+
+        heading_title = html.escape(
+            str(metadata.get("title") or metadata.get("seo_title") or slug)
         )
-        meta_html = "\n            ".join(meta_pills)
+        header_inner = (
+            f"<h1>{heading_title}</h1>"
+            if is_landing
+            else f'<span class="badge">Quarto Scientific/Technical</span>\n            <p class="doc-subtitle">{html.escape(slug)}</p>\n            <div class="meta-row">\n                {meta_html}\n            </div>'
+        )
 
         compiled_html = f"""<!DOCTYPE html>
 <html lang="es">
@@ -308,17 +327,14 @@ class QuartoCompilerAdapter:
             overflow-x: auto;
             font-size: 0.82rem;
         }}
+        {COMMON_BLOCK_AND_LANDING_CSS}
         {custom_css}
     </style>
 </head>
 <body>
     <article class="page-shell">
         <header class="doc-header">
-            <span class="badge">Quarto Scientific/Technical</span>
-            <p class="doc-subtitle">{html.escape(slug)}</p>
-            <div class="meta-row">
-                {meta_html}
-            </div>
+            {header_inner}
         </header>
         {toc_html}
         <main>
@@ -332,6 +348,7 @@ class QuartoCompilerAdapter:
             </details>
         </footer>
     </article>
+    {CODE_COPY_SCRIPT}
 </body>
 </html>
 """

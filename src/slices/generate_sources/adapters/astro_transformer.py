@@ -46,6 +46,22 @@ def serialize_blocks(blocks: List[CanvasBlock]) -> tuple[List[str], List[Dict[st
                     )
                     + "\n"
                 )
+            elif variant in ("hero", "features", "stats", "cta", "faq", "contact"):
+                sec_title = payload.get("title", "")
+                sec_body = payload.get("text", "")
+                items = payload.get("landingItems") or []
+                lines = ["\n---"]
+                if sec_title:
+                    lines.append(f"## {sec_title}\n")
+                if sec_body:
+                    lines.append(f"{sec_body}\n")
+                for item in items:
+                    if isinstance(item, dict):
+                        badge = f"{item['badge']} " if item.get("badge") else ""
+                        lines.append(f"- **{badge}{item.get('title', '')}**: {item.get('description', '')}")
+                if payload.get("ctaLabel"):
+                    lines.append(f"\n[{payload.get('ctaLabel')}]({sanitize_url(payload.get('ctaUrl')) or '#'})\n")
+                body.append("\n".join(lines) + "\n")
             else:
                 sec_title = payload.get("title", "")
                 sec_body = payload.get("text", "")
